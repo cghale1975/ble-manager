@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#004972" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="VFMA 47th BLE" />
+  <title>VFMA 47th BLE Manager • M2.2 (5-Slot + Template Makeup)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Arial', 'Helvetica Neue', 'Helvetica', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas', 'monospace']
+          },
+          colors: {
+            roanoke: {
+              sky: '#004972',
+              ridge: '#3399cc',
+              green: '#999933',
+              red: '#cc3333',
+              gold: '#ffd166',
+              parks: '#355e3b'
+            },
+            navy: { 850: '#003654', 950: '#00253a' }
+          }
+        }
+      }
+    };
+  </script>
+</head>
+<body class="bg-slate-100 text-slate-900 font-sans antialiased min-h-screen flex flex-col pb-20 sm:pb-8">
+
+  <div id="toastContainer" class="fixed bottom-20 sm:bottom-5 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- Top Header -->
+  <header class="bg-roanoke-sky text-white border-b-2 border-roanoke-ridge sticky top-0 z-30 shadow">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <span class="px-2 py-0.5 text-[10px] font-mono font-extrabold uppercase bg-roanoke-gold text-roanoke-sky rounded">M2.2 • 5-Slot + Makeup</span>
+          <span class="text-xs text-sky-100 font-semibold">VFMA 47th BLE • Feb 22–May 28, 2027</span>
+        </div>
+        <h1 class="text-lg font-extrabold tracking-tight mt-0.5">BLE Academy Manager</h1>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span id="lastSavedBadge" class="px-2.5 py-1.5 rounded-lg bg-navy-850 border border-roanoke-ridge/50 font-mono text-roanoke-gold">
+          Last Saved: —
+        </span>
+        <button type="button" onclick="exportStateJson()" class="px-3 py-1.5 rounded-lg bg-roanoke-gold text-roanoke-sky font-extrabold">
+          Export JSON
+        </button>
+        <label class="px-3 py-1.5 rounded-lg bg-navy-850 hover:bg-roanoke-ridge/30 border border-roanoke-ridge/50 font-bold cursor-pointer">
+          Import JSON
+          <input type="file" accept=".json,application/json" class="hidden" onchange="importStateJson(event)" />
+        </label>
+        <button type="button" onclick="restoreRecoverySnapshot()" class="px-3 py-1.5 rounded-lg bg-navy-850 hover:bg-roanoke-ridge/30 border border-roanoke-gold/50 text-sky-100 font-bold">
+          Rollback
+        </button>
+      </div>
+    </div>
+
+    <!-- Desktop / Tablet Section Nav -->
+    <nav class="hidden sm:block bg-navy-950/90 border-t border-roanoke-ridge/30">
+      <div class="max-w-6xl mx-auto px-6 flex items-center gap-1" id="desktopNav"></div>
+    </nav>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-5">
+    <section id="sectionContent" class="space-y-4"></section>
+
+    <!-- Schema & Integrity Inspector -->
+    <section class="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm space-y-2">
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-mono font-extrabold uppercase text-roanoke-sky">State Contract Inspector (M2.2)</h2>
+        <span id="recoveryStatus" class="text-[11px] font-mono text-slate-500">Recovery snapshot: none</span>
+      </div>
+      <div id="schemaSummary" class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs"></div>
+    </section>
+  </main>
+
+  <!-- Mobile Bottom Nav -->
+  <nav id="mobileNav" class="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-roanoke-sky border-t-2 border-roanoke-ridge grid grid-cols-5 text-[10px] font-bold text-sky-100"></nav>
+
+  <script>
+    const STATE_KEY = 'vfma_ble_47_v1';
+    const RECOVERY_KEY = 'vfma_ble_47_recovery_v1';
+
+    const SECTIONS = [
+      { id: 'meals', label: 'Meals & Huel', short: 'Meals' },
+      { id: 'schedule', label: 'Schedule', short: 'Schedule' },
+      { id: 'budget', label: 'Budget', short: 'Budget' },
+      { id: 'lodging', label: 'Lodging & Travel', short: 'Lodging' },
+      { id: 'gear', label: 'Gear & Clothing', short: 'Gear' }
+    ];
+
+    const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
+    const SLOTS = [
+      { id: 'breakfast', label: 'Breakfast' },
+      { id: 'midMorning', label: 'Mid-Morning' },
+      { id: 'lunch', label: 'Lunch' },
+      { id: 'midAfternoon', label: 'Mid-Afternoon' },
+      { id: 'dinner', label: 'Dinner' }
+    ];
+
+    const DEFAULT_TEMPLATES = [
+      { id: 'tpl_oats', name: 'Overnight Oats (30g P)', slot: 'breakfast', kcal: 572, protein: 30, cost: 3.25, ingredients: ['Rolled oats', 'Greek yogurt', 'Ultra-filtered milk', 'Chia/flax', 'Banana', 'Blueberries'] },
+      { id: 'tpl_huel_shake', name: 'Huel Black Shake', slot: 'midMorning', kcal: 400, protein: 35, cost: 3.60, ingredients: ['Huel Black RTD/powder', 'Water/ice'] },
+      { id: 'tpl_wrap', name: 'Cold Chicken Wrap', slot: 'lunch', kcal: 444, protein: 56, cost: 5.50, ingredients: ['Carb Wise wrap', 'Cooked chicken breast', 'Cheese', 'Greens'] },
+      { id: 'tpl_deli_box', name: 'Deli + Cheese + Nuts', slot: 'midAfternoon', kcal: 395, protein: 33, cost: 4.75, ingredients: ['Deli meat', 'Cheese', 'Mixed nuts'] },
+      { id: 'tpl_huel_hs', name: 'Huel Hot & Savory', slot: 'dinner', kcal: 400, protein: 22, cost: 4.10, ingredients: ['Huel Hot & Savory pouch', 'Boiling water'] },
+      { id: 'tpl_skillet', name: 'Camp Stove Turkey Skillet', slot: 'dinner', kcal: 520, protein: 44, cost: 7.25, ingredients: ['Ground turkey', 'Spinach', 'Peppers/onion', 'Rice'] }
+    ];
+
+    function emptyDaySlot(tplId = '') {
+      return { templateId: tplId, skipped: false };
+    }
+
+    function buildDefaultWeeklyPlan() {
+      const plan = {};
+      for (let w = 1; w <= 14; w++) {
+        plan[w] = {};
+        DAYS.forEach((d, idx) => {
+          plan[w][d] = {
+            breakfast: emptyDaySlot('tpl_oats'),
+            midMorning: emptyDaySlot('tpl_huel_shake'),
+            lunch: emptyDaySlot(idx % 2 === 0 ? 'tpl_huel_shake' : 'tpl_wrap'),
+            midAfternoon: emptyDaySlot('tpl_deli_box'),
+            dinner: emptyDaySlot(d === 'Fri' ? '' : 'tpl_huel_hs'),
+            compensations: []
+          };
+        });
+      }
+      return plan;
+    }
+
+    function normalizeDayPlan(rawDay, fallbackDay) {
+      const base = fallbackDay || {
+        breakfast: emptyDaySlot('tpl_oats'),
+        midMorning: emptyDaySlot('tpl_huel_shake'),
+        lunch: emptyDaySlot('tpl_wrap'),
+        midAfternoon: emptyDaySlot('tpl_deli_box'),
+        dinner: emptyDaySlot('tpl_huel_hs'),
+        compensations: []
+      };
+      const out = { compensations: Array.isArray(rawDay?.compensations) ? rawDay.compensations : [] };
+      SLOTS.forEach(s => {
+        const val = rawDay?.[s.id];
+        if (val && typeof val === 'object') {
+          out[s.id] = { templateId: val.templateId || '', skipped: Boolean(val.skipped) };
+        } else if (typeof val === 'string') {
+          out[s.id] = { templateId: val, skipped: false };
+        } else {
+          out[s.id] = { ...base[s.id] };
+        }
+      });
+      return out;
+    }
+
+    function createDefaultState() {
+      return {
+        schemaVersion: 'vfma_ble_47_v1',
+        updatedAt: new Date().toISOString(),
+        activeSection: 'meals',
+        selectedWeek: 1,
+        selectedDay: 'Mon',
+        meals: {
+          activeSubTab: 'planner',
+          templates: DEFAULT_TEMPLATES.map(t => ({ ...t, ingredients: [...t.ingredients] })),
+          weeklyPlan: buildDefaultWeeklyPlan(),
+          groceryOverrides: [],
+          checkedGroceryKeys: [],
+          huelInventory: {
+            pouchesRemaining: 12,
+            servingsPerPouch: 17,
+            weeklyTargetServings: 10,
+            orderSchedule: [
+              { id: 'ord_1', week: 1, label: 'Initial Academy Stock (Black + Hot & Savory)', pouches: 12, ordered: true },
+              { id: 'ord_2', week: 5, label: 'Mid-Block Resupply (Before Range Block II)', pouches: 8, ordered: false },
+              { id: 'ord_3', week: 10, label: 'Final Stretch Resupply (Post-EVOC)', pouches: 6, ordered: false }
+            ]
+          }
+        },
+        schedule: { startDate: '2027-02-22', endDate: '2027-05-28', checkIn: '2027-02-21T17:00', completedWeeks: [], attendanceHoursLogged: 0, notes: '' },
+        budget: { weeklyPerDiem: 374, weeks: 14, sundayBufferTarget: 20, weeklyActuals: {} },
+        lodging: {
+          fortPickett: { building: 'Building 467', room: 'Room 2', phone: '804-995-2044', keepKeyAllWeeks: true },
+          week9Hotel: { name: 'Tru by Hilton Thornburg', status: 'Hold until block info' },
+          mileageLogs: []
+        },
+        gearItems: []
+      };
+    }
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STATE_KEY);
+        if (!raw) return createDefaultState();
+        const parsed = JSON.parse(raw);
+        const def = createDefaultState();
+        const mergedPlan = {};
+        for (let w = 1; w <= 14; w++) {
+          mergedPlan[w] = {};
+          DAYS.forEach(d => {
+            mergedPlan[w][d] = normalizeDayPlan(parsed.meals?.weeklyPlan?.[w]?.[d], def.meals.weeklyPlan[w][d]);
+          });
+        }
+        return {
+          ...def,
+          ...parsed,
+          selectedDay: DAYS.includes(parsed.selectedDay) ? parsed.selectedDay : 'Mon',
+          meals: {
+            ...def.meals,
+            ...(parsed.meals || {}),
+            templates: Array.isArray(parsed.meals?.templates) && parsed.meals.templates.length ? parsed.meals.templates : def.meals.templates,
+            weeklyPlan: mergedPlan,
+            groceryOverrides: Array.isArray(parsed.meals?.groceryOverrides) ? parsed.meals.groceryOverrides : [],
+            checkedGroceryKeys: Array.isArray(parsed.meals?.checkedGroceryKeys) ? parsed.meals.checkedGroceryKeys : [],
+            huelInventory: {
+              ...def.meals.huelInventory,
+              ...(parsed.meals?.huelInventory || {}),
+              orderSchedule: Array.isArray(parsed.meals?.huelInventory?.orderSchedule)
+                ? parsed.meals.huelInventory.orderSchedule
+                : def.meals.huelInventory.orderSchedule
+            }
+          },
+          schedule: { ...def.schedule, ...(parsed.schedule || {}) },
+          budget: { ...def.budget, ...(parsed.budget || {}) },
+          lodging: {
+            ...def.lodging,
+            ...(parsed.lodging || {}),
+            fortPickett: { ...def.lodging.fortPickett, ...(parsed.lodging?.fortPickett || {}) },
+            week9Hotel: { ...def.lodging.week9Hotel, ...(parsed.lodging?.week9Hotel || {}) }
+          },
+          gearItems: Array.isArray(parsed.gearItems) ? parsed.gearItems : []
+        };
+      } catch (_) {
+        return createDefaultState();
+      }
+    }
+
+    let appState = loadState();
+
+    function persistState(reason = 'save') {
+      appState.updatedAt = new Date().toISOString();
+      localStorage.setItem(STATE_KEY, JSON.stringify(appState));
+      renderChrome();
+      if (reason === 'nav') return;
+      showToast('Saved locally.', 'success');
+    }
+
+    function writeRecoverySnapshot() {
+      const currentRaw = localStorage.getItem(STATE_KEY);
+      if (!currentRaw) return;
+      localStorage.setItem(RECOVERY_KEY, JSON.stringify({ savedAt: new Date().toISOString(), payload: JSON.parse(currentRaw) }));
+    }
+
+    function exportStateJson() {
+      const blob = new Blob([JSON.stringify(appState, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `vfma-ble-47-m2.2-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('Exported JSON backup.', 'success');
+    }
+
+    function importStateJson(event) {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const incoming = JSON.parse(String(reader.result || ''));
+          if (!incoming || typeof incoming !== 'object' || !incoming.meals || !incoming.schedule) {
+            throw new Error('JSON does not match vfma_ble_47_v1 contract.');
+          }
+          writeRecoverySnapshot();
+          const def = createDefaultState();
+          appState = { ...def, ...incoming, meals: { ...def.meals, ...(incoming.meals || {}) } };
+          persistState('import');
+          renderAll();
+          showToast('Imported JSON (rollback snapshot saved).', 'success');
+        } catch (err) {
+          showToast(err.message || 'Import failed.', 'warn');
+        } finally {
+          event.target.value = '';
+        }
+      };
+      reader.readAsText(file);
+    }
+
+    function restoreRecoverySnapshot() {
+      try {
+        const raw = localStorage.getItem(RECOVERY_KEY);
+        if (!raw) return showToast('No recovery snapshot available.', 'warn');
+        const snap = JSON.parse(raw);
+        if (!snap?.payload) throw new Error('Corrupt recovery snapshot.');
+        appState = snap.payload;
+        persistState('rollback');
+        renderAll();
+        showToast('Rolled back to pre-import snapshot.', 'success');
+      } catch (err) {
+        showToast(err.message || 'Rollback failed.', 'warn');
+      }
+    }
+
+    function setSection(id) { appState.activeSection = id; persistState('nav'); renderAll(); }
+    function setMealsSubTab(sub) { appState.meals.activeSubTab = sub; persistState('nav'); renderSection(); }
+    function setSelectedWeek(wk) { appState.selectedWeek = Math.max(1, Math.min(14, Number(wk) || 1)); persistState('nav'); renderSection(); }
+    function setSelectedDay(day) { if (DAYS.includes(day)) { appState.selectedDay = day; persistState('nav'); renderSection(); } }
+    function getTemplateById(id) { return appState.meals.templates.find(t => t.id === id) || null; }
+
+    function assignSlotMeal(day, slotId, tplId) {
+      const wk = appState.selectedWeek;
+      const dp = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.[day]);
+      dp[slotId].templateId = tplId;
+      appState.meals.weeklyPlan[wk][day] = dp;
+      persistState('save');
+      renderSection();
+    }
+
+    function toggleSlotSkipped(day, slotId) {
+      const wk = appState.selectedWeek;
+      const dp = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.[day]);
+      dp[slotId].skipped = !dp[slotId].skipped;
+      appState.meals.weeklyPlan[wk][day] = dp;
+      persistState('save');
+      renderSection();
+    }
+
+    function copyMondayToWeek() {
+      const wk = appState.selectedWeek;
+      const mon = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.Mon);
+      DAYS.forEach(day => {
+        appState.meals.weeklyPlan[wk][day] = {
+          ...JSON.parse(JSON.stringify(mon)),
+          compensations: []
+        };
+      });
+      persistState('save');
+      renderSection();
+    }
+
+    function applyCompTemplateSelection(tplId) {
+      const tpl = getTemplateById(tplId);
+      if (!tpl) return;
+      const labelEl = document.getElementById('compLabel');
+      const kcalEl = document.getElementById('compKcal');
+      const protEl = document.getElementById('compProtein');
+      const costEl = document.getElementById('compCost');
+      if (labelEl && !labelEl.value.trim()) labelEl.value = tpl.name;
+      if (kcalEl) kcalEl.value = Number(tpl.kcal) || 0;
+      if (protEl) protEl.value = Number(tpl.protein) || 0;
+      if (costEl) costEl.value = Number(tpl.cost || 0).toFixed(2);
+    }
+
+    function addCompensation(e) {
+      e.preventDefault();
+      const wk = appState.selectedWeek;
+      const day = appState.selectedDay || 'Mon';
+      const dp = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.[day]);
+
+      const fromSlot = document.getElementById('compFromSlot').value;
+      const toSlot = document.getElementById('compToSlot').value;
+      const tplId = document.getElementById('compTemplate').value;
+      const tpl = getTemplateById(tplId);
+
+      const customLabel = document.getElementById('compLabel').value.trim();
+      const label = customLabel || tpl?.name || `Makeup for ${fromSlot}`;
+      const kcal = Number(document.getElementById('compKcal').value) || 0;
+      const protein = Number(document.getElementById('compProtein').value) || 0;
+      const cost = Number(document.getElementById('compCost').value) || 0;
+
+      if (!tplId && !customLabel && !kcal && !protein) return;
+
+      dp.compensations.push({
+        id: 'cmp_' + Date.now(),
+        fromSlot,
+        toSlot,
+        templateId: tplId || '',
+        label,
+        kcal,
+        protein,
+        cost
+      });
+      appState.meals.weeklyPlan[wk][day] = dp;
+      persistState('save');
+      renderSection();
+    }
+
+    function removeCompensation(day, compId) {
+      const wk = appState.selectedWeek;
+      const dp = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.[day]);
+      dp.compensations = (dp.compensations || []).filter(c => c.id !== compId);
+      appState.meals.weeklyPlan[wk][day] = dp;
+      persistState('save');
+      renderSection();
+    }
+
+    function addMealTemplate(e) {
+      e.preventDefault();
+      const name = document.getElementById('tplName').value.trim();
+      const slot = document.getElementById('tplSlot').value;
+      const kcal = Number(document.getElementById('tplKcal').value) || 0;
+      const protein = Number(document.getElementById('tplProtein').value) || 0;
+      const cost = Number(document.getElementById('tplCost').value) || 0;
+      const ingredients = document.getElementById('tplIngredients').value.split(',').map(s => s.trim()).filter(Boolean);
+      if (!name) return;
+      appState.meals.templates.push({ id: 'tpl_' + Date.now(), name, slot, kcal, protein, cost, ingredients });
+      persistState('save');
+      renderSection();
+    }
+
+    function deleteMealTemplate(id) {
+      if (appState.meals.templates.length <= 1) return showToast('Keep at least one meal template.', 'warn');
+      appState.meals.templates = appState.meals.templates.filter(t => t.id !== id);
+      persistState('save');
+      renderSection();
+    }
+
+    function toggleGroceryCheck(key) {
+      const list = appState.meals.checkedGroceryKeys;
+      appState.meals.checkedGroceryKeys = list.includes(key) ? list.filter(x => x !== key) : [...list, key];
+      persistState('nav');
+      renderSection();
+    }
+
+    function addGroceryOverride(e) {
+      e.preventDefault();
+      const val = (document.getElementById('groceryOverrideInput')?.value || '').trim();
+      if (!val) return;
+      appState.meals.groceryOverrides.push({ id: 'ovr_' + Date.now(), text: val });
+      persistState('save');
+      renderSection();
+    }
+
+    function removeGroceryOverride(id) {
+      appState.meals.groceryOverrides = appState.meals.groceryOverrides.filter(x => x.id !== id);
+      persistState('save');
+      renderSection();
+    }
+
+    function adjustHuelPouches(delta) {
+      const inv = appState.meals.huelInventory;
+      inv.pouchesRemaining = Math.max(0, (Number(inv.pouchesRemaining) || 0) + delta);
+      persistState('save');
+      renderSection();
+    }
+
+    function toggleHuelOrder(id) {
+      const item = appState.meals.huelInventory.orderSchedule.find(o => o.id === id);
+      if (!item) return;
+      item.ordered = !item.ordered;
+      if (item.ordered) {
+        appState.meals.huelInventory.pouchesRemaining = (Number(appState.meals.huelInventory.pouchesRemaining) || 0) + (Number(item.pouches) || 0);
+      }
+      persistState('save');
+      renderSection();
+    }
+
+    function addHuelOrder(e) {
+      e.preventDefault();
+      const week = Math.max(1, Math.min(14, Number(document.getElementById('huelOrderWeek').value) || 1));
+      const pouches = Math.max(1, Number(document.getElementById('huelOrderPouches').value) || 1);
+      const label = document.getElementById('huelOrderLabel').value.trim();
+      if (!label) return;
+      appState.meals.huelInventory.orderSchedule.push({ id: 'ord_' + Date.now(), week, pouches, label, ordered: false });
+      persistState('save');
+      renderSection();
+    }
+
+    function computeWeekMealStats(weekNum) {
+      const weekPlan = appState.meals.weeklyPlan[weekNum] || {};
+      let kcal = 0, protein = 0, cost = 0, huelSlots = 0, skippedSlots = 0, makeupCount = 0;
+      const ingredientCounts = new Map();
+
+      DAYS.forEach(day => {
+        const dp = normalizeDayPlan(weekPlan[day]);
+        SLOTS.forEach(slot => {
+          const entry = dp[slot.id];
+          if (!entry?.templateId) return;
+          const tpl = getTemplateById(entry.templateId);
+          if (!tpl) return;
+          if (entry.skipped) { skippedSlots += 1; return; }
+          kcal += Number(tpl.kcal) || 0;
+          protein += Number(tpl.protein) || 0;
+          cost += Number(tpl.cost) || 0;
+          if (/huel/i.test(tpl.name)) huelSlots += 1;
+          (tpl.ingredients || []).forEach(ing => {
+            const clean = String(ing).trim();
+            if (clean) ingredientCounts.set(clean, (ingredientCounts.get(clean) || 0) + 1);
+          });
+        });
+        (dp.compensations || []).forEach(c => {
+          makeupCount += 1;
+          kcal += Number(c.kcal) || 0;
+          protein += Number(c.protein) || 0;
+          cost += Number(c.cost) || 0;
+          if (c.templateId) {
+            const tpl = getTemplateById(c.templateId);
+            if (tpl && /huel/i.test(tpl.name)) huelSlots += 1;
+            (tpl?.ingredients || []).forEach(ing => {
+              const clean = String(ing).trim();
+              if (clean) ingredientCounts.set(clean, (ingredientCounts.get(clean) || 0) + 1);
+            });
+          }
+        });
+      });
+
+      return { kcal, protein, cost, huelSlots, skippedSlots, makeupCount, ingredientCounts };
+    }
+
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function showToast(msg, type = 'info') {
+      const wrap = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      const cls = type === 'success' ? 'bg-roanoke-parks text-white border-lime-300'
+        : type === 'warn' ? 'bg-roanoke-red text-white border-rose-200'
+        : 'bg-roanoke-sky text-white border-roanoke-gold';
+      el.className = `pointer-events-auto px-4 py-2.5 rounded-xl border shadow-lg text-xs font-bold ${cls}`;
+      el.textContent = msg;
+      wrap.appendChild(el);
+      setTimeout(() => el.remove(), 2600);
+    }
+
+    function renderChrome() {
+      const saved = appState.updatedAt ? new Date(appState.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
+      document.getElementById('lastSavedBadge').textContent = `Last Saved: ${saved}`;
+      const recRaw = localStorage.getItem(RECOVERY_KEY);
+      document.getElementById('recoveryStatus').textContent = recRaw ? `Recovery snapshot: ${new Date(JSON.parse(recRaw).savedAt).toLocaleString()}` : 'Recovery snapshot: none';
+
+      document.getElementById('desktopNav').innerHTML = SECTIONS.map(s => {
+        const active = appState.activeSection === s.id;
+        return `<button type="button" onclick="setSection('${s.id}')" class="px-4 py-2.5 text-xs border-b-2 ${active ? 'border-roanoke-gold text-roanoke-gold font-extrabold' : 'border-transparent text-sky-200 hover:text-white font-semibold'}">${esc(s.label)}</button>`;
+      }).join('');
+
+      document.getElementById('mobileNav').innerHTML = SECTIONS.map(s => {
+        const active = appState.activeSection === s.id;
+        return `<button type="button" onclick="setSection('${s.id}')" class="py-2.5 px-1 text-center ${active ? 'bg-navy-950 text-roanoke-gold border-t-2 border-roanoke-gold' : 'text-sky-100'}">${esc(s.short)}</button>`;
+      }).join('');
+
+      const stats = computeWeekMealStats(appState.selectedWeek);
+      const counts = [
+        ['Meals', `${stats.skippedSlots} skip • ${stats.makeupCount} mkp`],
+        ['Schedule', `Wk ${appState.selectedWeek}/14`],
+        ['Budget', `$${appState.budget.weeklyPerDiem}/wk`],
+        ['Lodging', appState.lodging.fortPickett.room],
+        ['Gear Items', `${appState.gearItems.length} rec`]
+      ];
+      document.getElementById('schemaSummary').innerHTML = counts.map(([k, v]) => `
+        <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+          <div class="text-[10px] font-mono uppercase text-slate-500">${esc(k)}</div>
+          <div class="font-mono font-bold text-roanoke-sky mt-0.5">${esc(v)}</div>
+        </div>
+      `).join('');
+    }
+
+    function renderMealsSection() {
+      const wk = appState.selectedWeek;
+      const activeDay = appState.selectedDay || 'Mon';
+      const sub = appState.meals.activeSubTab || 'planner';
+      const stats = computeWeekMealStats(wk);
+      const inv = appState.meals.huelInventory;
+      const estServings = (Number(inv.pouchesRemaining) || 0) * (Number(inv.servingsPerPouch) || 17);
+      const estWeeksLeft = (Number(inv.weeklyTargetServings) || 10) > 0 ? (estServings / Number(inv.weeklyTargetServings)).toFixed(1) : '0.0';
+      const activeDayPlan = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.[activeDay]);
+
+      const weekOptions = Array.from({ length: 14 }, (_, i) => i + 1)
+        .map(n => `<option value="${n}" ${n === wk ? 'selected' : ''}>Week ${n} of 14</option>`).join('');
+      const slotOpts = SLOTS.map(s => `<option value="${s.id}">${s.label}</option>`).join('');
+
+      const subTabs = [
+        ['planner', 'Mon–Fri Planner'],
+        ['templates', `Meal Library (${appState.meals.templates.length})`],
+        ['grocery', `Grocery List (${stats.ingredientCounts.size + appState.meals.groceryOverrides.length})`],
+        ['huel', `Huel Vault (${inv.pouchesRemaining} pouches)`]
+      ];
+
+      let subBody = '';
+      if (sub === 'planner') {
+        subBody = `
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <p class="text-xs text-slate-600">5 daily slots with skip flags and same-day makeup from your meal templates.</p>
+            <button type="button" onclick="copyMondayToWeek()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-roanoke-sky text-xs font-bold">
+              Copy Mon &rarr; Mon–Fri
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-5 gap-3 mb-4">
+            ${DAYS.map(day => {
+              const dp = normalizeDayPlan(appState.meals.weeklyPlan[wk]?.[day]);
+              const isSelected = day === activeDay;
+              return `
+                <div class="rounded-xl border ${isSelected ? 'border-roanoke-sky ring-2 ring-roanoke-ridge/40' : 'border-slate-200'} bg-slate-50 p-3 space-y-2">
+                  <button type="button" onclick="setSelectedDay('${day}')" class="w-full text-left font-mono text-xs font-extrabold uppercase ${isSelected ? 'text-roanoke-sky' : 'text-slate-700'} border-b border-slate-200 pb-1 flex items-center justify-between">
+                    <span>${day}</span>
+                    <span class="text-[10px] text-roanoke-ridge">${isSelected ? 'Active' : 'Select'}</span>
+                  </button>
+                  ${SLOTS.map(slot => {
+                    const entry = dp[slot.id];
+                    return `
+                      <div class="space-y-1 ${entry.skipped ? 'opacity-60' : ''}">
+                        <div class="flex items-center justify-between text-[10px] font-mono uppercase">
+                          <span class="text-slate-500">${slot.label}</span>
+                          <label class="inline-flex items-center gap-1 cursor-pointer ${entry.skipped ? 'text-roanoke-red font-extrabold' : 'text-slate-500'}">
+                            <input type="checkbox" ${entry.skipped ? 'checked' : ''} onchange="toggleSlotSkipped('${day}','${slot.id}')" />
+                            <span>Skip</span>
+                          </label>
+                        </div>
+                        <select onchange="assignSlotMeal('${day}','${slot.id}',this.value)" class="w-full px-2 py-1 rounded-lg bg-white border border-slate-300 text-[11px] ${entry.skipped ? 'line-through' : ''}">
+                          <option value="">— None / Travel —</option>
+                          ${appState.meals.templates.map(t => `<option value="${esc(t.id)}" ${entry.templateId === t.id ? 'selected' : ''}>${esc(t.name)} (${t.kcal})</option>`).join('')}
+                        </select>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Same-Day Compensation / Makeup Panel -->
+          <div class="rounded-xl border border-roanoke-ridge/40 bg-sky-50/60 p-4 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="font-mono text-[10px] font-bold uppercase text-roanoke-ridge">Same-Day Compensation</div>
+                <h3 class="font-extrabold text-roanoke-sky text-sm">Makeup Items for Week ${wk} • ${activeDay}</h3>
+              </div>
+              <div class="flex gap-1">
+                ${DAYS.map(d => `<button type="button" onclick="setSelectedDay('${d}')" class="px-2.5 py-1 rounded-lg font-bold ${d === activeDay ? 'bg-roanoke-sky text-roanoke-gold' : 'bg-white border border-slate-200 text-slate-700'}">${d}</button>`).join('')}
+              </div>
+            </div>
+
+            <form onsubmit="addCompensation(event)" class="grid grid-cols-1 sm:grid-cols-6 gap-2">
+              <select id="compFromSlot" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white">${slotOpts}</select>
+              <select id="compToSlot" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white">${slotOpts}</select>
+              <select id="compTemplate" onchange="applyCompTemplateSelection(this.value)" class="sm:col-span-2 px-2.5 py-2 rounded-lg border border-slate-300 bg-white">
+                <option value="">— Custom / Manual Makeup —</option>
+                ${appState.meals.templates.map(t => `<option value="${esc(t.id)}">${esc(t.name)} (${t.kcal} kcal, ${t.protein}g P)</option>`).join('')}
+              </select>
+              <input id="compKcal" type="number" min="0" placeholder="kcal" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono" />
+              <input id="compProtein" type="number" min="0" placeholder="P (g)" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono" />
+              <input id="compLabel" type="text" placeholder="Optional label override" class="sm:col-span-3 px-3 py-2 rounded-lg border border-slate-300 bg-white" />
+              <input id="compCost" type="number" step="0.01" min="0" placeholder="$ cost" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono" />
+              <button type="submit" class="sm:col-span-2 py-2 rounded-lg bg-roanoke-sky text-roanoke-gold font-extrabold">+ Add Compensation</button>
+            </form>
+
+            <div class="space-y-1.5">
+              ${(activeDayPlan.compensations || []).length ? activeDayPlan.compensations.map(c => `
+                <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white border border-slate-200">
+                  <span>
+                    <strong class="font-mono text-roanoke-sky">${esc(c.fromSlot)} &rarr; ${esc(c.toSlot)}:</strong>
+                    ${esc(c.label)}
+                    <span class="font-mono text-slate-500">(${c.kcal} kcal, ${c.protein}g P, $${Number(c.cost || 0).toFixed(2)})</span>
+                  </span>
+                  <button type="button" onclick="removeCompensation('${activeDay}','${c.id}')" class="text-roanoke-red font-bold">✕</button>
+                </div>
+              `).join('') : `<div class="text-slate-500">No makeup entries logged for ${activeDay} yet.</div>`}
+            </div>
+          </div>
+        `;
+      } else if (sub === 'templates') {
+        subBody = `
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <form onsubmit="addMealTemplate(event)" class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5 text-xs">
+              <div class="font-extrabold text-roanoke-sky uppercase text-[11px]">New Meal Template</div>
+              <input id="tplName" type="text" required placeholder="Name (e.g. Tuna Wrap)" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white" />
+              <div class="grid grid-cols-2 gap-2">
+                <select id="tplSlot" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white">
+                  ${SLOTS.map(s => `<option value="${s.id}">${s.label}</option>`).join('')}
+                </select>
+                <input id="tplCost" type="number" step="0.01" min="0" value="4.00" placeholder="Cost $" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono" />
+              </div>
+              <div class="grid grid-cols-2 gap-2">
+                <input id="tplKcal" type="number" min="0" value="450" placeholder="Calories" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono" />
+                <input id="tplProtein" type="number" min="0" value="35" placeholder="Protein (g)" class="px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-mono" />
+              </div>
+              <input id="tplIngredients" type="text" placeholder="Ingredients (comma separated)" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white" />
+              <button type="submit" class="w-full py-2 rounded-lg bg-roanoke-sky text-roanoke-gold font-extrabold">+ Save Template</button>
+            </form>
+            <div class="lg:col-span-2 space-y-2">
+              ${appState.meals.templates.map(t => `
+                <div class="p-3 rounded-xl border border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div class="font-extrabold text-slate-900">${esc(t.name)} <span class="ml-1 px-1.5 py-0.5 rounded bg-sky-50 text-roanoke-sky font-mono text-[10px] uppercase">${esc(t.slot)}</span></div>
+                    <div class="text-slate-500 font-mono text-[11px] mt-0.5">${t.kcal} kcal • ${t.protein}g P • $${Number(t.cost || 0).toFixed(2)}</div>
+                    <div class="text-slate-500 text-[11px] mt-0.5">${esc((t.ingredients || []).join(', '))}</div>
+                  </div>
+                  <button type="button" onclick="deleteMealTemplate('${t.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-roanoke-red font-bold">Delete</button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      } else if (sub === 'grocery') {
+        const autoItems = Array.from(stats.ingredientCounts.entries()).map(([name, count]) => ({
+          key: `auto_${wk}_${name}`,
+          label: `${name} (×${count})`
+        }));
+        subBody = `
+          <div class="space-y-4 text-xs">
+            <form onsubmit="addGroceryOverride(event)" class="flex gap-2">
+              <input id="groceryOverrideInput" type="text" placeholder="Add extra grocery item (e.g. Electrolyte packets)..." class="flex-1 px-3 py-2 rounded-xl border border-slate-300" />
+              <button type="submit" class="px-4 py-2 rounded-xl bg-roanoke-sky text-roanoke-gold font-extrabold">+ Add</button>
+            </form>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div class="space-y-1.5">
+                <div class="font-mono font-bold uppercase text-[11px] text-roanoke-sky">Generated from Week ${wk} Plan</div>
+                ${autoItems.length ? autoItems.map(it => {
+                  const checked = appState.meals.checkedGroceryKeys.includes(it.key);
+                  return `<label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 ${checked ? 'bg-slate-50 text-slate-400 line-through' : 'bg-white'} cursor-pointer">
+                    <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleGroceryCheck('${it.key}')" />
+                    <span>${esc(it.label)}</span>
+                  </label>`;
+                }).join('') : '<div class="text-slate-500">No planned meals for this week yet.</div>'}
+              </div>
+              <div class="space-y-1.5">
+                <div class="font-mono font-bold uppercase text-[11px] text-roanoke-sky">Manual / Extra Items</div>
+                ${appState.meals.groceryOverrides.length ? appState.meals.groceryOverrides.map(ov => {
+                  const key = `ovr_${ov.id}`;
+                  const checked = appState.meals.checkedGroceryKeys.includes(key);
+                  return `<div class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 ${checked ? 'bg-slate-50 text-slate-400 line-through' : 'bg-white'}">
+                    <label class="flex items-center gap-2 cursor-pointer flex-1">
+                      <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleGroceryCheck('${key}')" />
+                      <span>${esc(ov.text)}</span>
+                    </label>
+                    <button type="button" onclick="removeGroceryOverride('${ov.id}')" class="text-slate-400 hover:text-roanoke-red">✕</button>
+                  </div>`;
+                }).join('') : '<div class="text-slate-500">No extra items added.</div>'}
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        subBody = `
+          <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 text-xs">
+            <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div class="font-mono font-bold uppercase text-[11px] text-roanoke-sky">On-Hand Inventory</div>
+              <div class="flex items-center justify-between">
+                <span class="font-mono text-2xl font-extrabold text-roanoke-sky">${inv.pouchesRemaining} pouches</span>
+                <div class="flex gap-1.5">
+                  <button type="button" onclick="adjustHuelPouches(-1)" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 font-bold">-1</button>
+                  <button type="button" onclick="adjustHuelPouches(1)" class="px-3 py-1.5 rounded-lg bg-roanoke-sky text-roanoke-gold font-extrabold">+1</button>
+                </div>
+              </div>
+              <div class="text-slate-600 font-mono text-[11px]">~${estServings} est. servings • ~${estWeeksLeft} wks runway at ${inv.weeklyTargetServings}/wk</div>
+            </div>
+            <div class="lg:col-span-2 space-y-3">
+              <form onsubmit="addHuelOrder(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                <input id="huelOrderWeek" type="number" min="1" max="14" value="${wk}" class="px-3 py-2 rounded-xl border border-slate-300 font-mono" placeholder="Wk" />
+                <input id="huelOrderPouches" type="number" min="1" value="6" class="px-3 py-2 rounded-xl border border-slate-300 font-mono" placeholder="Pouches" />
+                <input id="huelOrderLabel" type="text" required placeholder="Order note" class="sm:col-span-2 px-3 py-2 rounded-xl border border-slate-300" />
+                <button type="submit" class="sm:col-span-4 py-2 rounded-xl bg-roanoke-sky text-roanoke-gold font-extrabold">+ Add Phased Order</button>
+              </form>
+              <div class="space-y-2">
+                ${inv.orderSchedule.map(o => `
+                  <label class="flex items-center justify-between gap-2 p-3 rounded-xl border border-slate-200 ${o.ordered ? 'bg-roanoke-parks/10 border-roanoke-parks/40' : 'bg-white'} cursor-pointer">
+                    <span class="flex items-center gap-2.5">
+                      <input type="checkbox" ${o.ordered ? 'checked' : ''} onchange="toggleHuelOrder('${o.id}')" />
+                      <span><strong class="font-mono text-roanoke-sky">Wk ${o.week}:</strong> ${esc(o.label)} <span class="font-mono text-slate-500">(${o.pouches} pouches)</span></span>
+                    </span>
+                    <span class="font-mono text-[10px] uppercase font-bold ${o.ordered ? 'text-roanoke-parks' : 'text-slate-400'}">${o.ordered ? 'Received' : 'Planned'}</span>
+                  </label>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="bg-white border-2 border-roanoke-ridge/40 rounded-2xl p-5 sm:p-6 shadow-sm space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+            <div>
+              <span class="text-[11px] font-mono font-bold uppercase text-roanoke-ridge">M2.2 Active Module</span>
+              <h2 class="text-xl font-extrabold text-roanoke-sky">Meals &amp; Huel Manager</h2>
+            </div>
+            <select onchange="setSelectedWeek(this.value)" class="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-extrabold text-roanoke-sky">
+              ${weekOptions}
+            </select>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+            <div class="p-3 rounded-xl bg-sky-50 border border-roanoke-ridge/30">
+              <div class="text-[10px] font-mono uppercase text-slate-500">Week ${wk} Calories</div>
+              <div class="font-mono font-extrabold text-lg text-roanoke-sky">${stats.kcal.toLocaleString()}</div>
+            </div>
+            <div class="p-3 rounded-xl bg-sky-50 border border-roanoke-ridge/30">
+              <div class="text-[10px] font-mono uppercase text-slate-500">Week ${wk} Protein</div>
+              <div class="font-mono font-extrabold text-lg text-roanoke-sky">${stats.protein}g</div>
+            </div>
+            <div class="p-3 rounded-xl bg-sky-50 border border-roanoke-ridge/30">
+              <div class="text-[10px] font-mono uppercase text-slate-500">Est. Spend</div>
+              <div class="font-mono font-extrabold text-lg text-roanoke-sky">$${stats.cost.toFixed(2)}</div>
+            </div>
+            <div class="p-3 rounded-xl bg-amber-50 border border-roanoke-gold/60">
+              <div class="text-[10px] font-mono uppercase text-slate-600">Skipped Slots</div>
+              <div class="font-mono font-extrabold text-lg text-roanoke-red">${stats.skippedSlots}</div>
+            </div>
+            <div class="p-3 rounded-xl bg-emerald-50 border border-roanoke-parks/30">
+              <div class="text-[10px] font-mono uppercase text-slate-600">Makeup Entries</div>
+              <div class="font-mono font-extrabold text-lg text-roanoke-parks">${stats.makeupCount}</div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2">
+            ${subTabs.map(([id, label]) => `
+              <button type="button" onclick="setMealsSubTab('${id}')" class="px-3 py-1.5 rounded-lg text-xs font-bold ${sub === id ? 'bg-roanoke-sky text-roanoke-gold' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${esc(label)}</button>
+            `).join('')}
+          </div>
+
+          <div>${subBody}</div>
+        </div>
+      `;
+    }
+
+    function renderSection() {
+      const container = document.getElementById('sectionContent');
+      if (appState.activeSection === 'meals') {
+        container.innerHTML = renderMealsSection();
+        return;
+      }
+      const sec = SECTIONS.find(s => s.id === appState.activeSection) || SECTIONS[0];
+      container.innerHTML = `
+        <div class="bg-white border-2 border-roanoke-ridge/40 rounded-2xl p-5 sm:p-6 shadow-sm space-y-2">
+          <span class="text-[11px] font-mono font-bold uppercase text-roanoke-ridge">M3 Target</span>
+          <h2 class="text-xl font-extrabold text-roanoke-sky">${esc(sec.label)}</h2>
+          <p class="text-sm text-slate-600">Schema contract ready; full module implementation arrives in M3.</p>
+        </div>
+      `;
+    }
+
+    function renderAll() { renderChrome(); renderSection(); }
+    window.addEventListener('storage', (e) => { if (e.key === STATE_KEY) { appState = loadState(); renderAll(); } });
+    document.addEventListener('DOMContentLoaded', () => { persistState('nav'); renderAll(); });
+  </script>
+</body>
+</html>
